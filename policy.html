@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Policy Intelligence · VectorDB</title>
+<style>
+:root{--bg:#0b1020;--panel:#121a2d;--panel2:#172239;--line:#263550;--text:#edf3ff;--muted:#91a1bb;--accent:#79a8ff;--green:#54d6a0;--yellow:#ffc66d;--red:#ff7e8b}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 15% 0%,#1a2a4b 0,transparent 45%),var(--bg);color:var(--text);font:14px/1.5 Inter,system-ui,Segoe UI,sans-serif}
+header{padding:22px max(22px,calc((100vw - 1280px)/2));border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:16px}
+h1{font-size:22px;margin:0;letter-spacing:-.5px}h1 span{color:var(--accent)}header p{margin:3px 0 0;color:var(--muted);font-size:12px}
+a{color:var(--accent);text-decoration:none}.wrap{max-width:1280px;margin:auto;padding:22px}
+.top{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}.metric,.panel{background:linear-gradient(145deg,var(--panel),#10182a);border:1px solid var(--line);border-radius:14px}
+.metric{padding:16px}.metric small{color:var(--muted)}.metric strong{display:block;font-size:26px;margin-top:4px}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.tab{border:1px solid var(--line);background:var(--panel);color:var(--muted);padding:9px 14px;border-radius:9px;cursor:pointer}.tab.active{background:#20385e;color:#fff;border-color:#426ca8}
+.panel{padding:18px;margin-bottom:14px}.panel h2{font-size:16px;margin:0 0 12px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.row{display:flex;gap:10px;flex-wrap:wrap}.field{display:flex;flex-direction:column;gap:5px;flex:1;min-width:150px;margin-bottom:10px}label{font-size:11px;color:var(--muted);font-weight:650;text-transform:uppercase;letter-spacing:.5px}
+input,select,textarea{background:#0c1424;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:10px;font:inherit;width:100%;outline:none}textarea{min-height:110px;resize:vertical}input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+button{border:0;border-radius:8px;padding:10px 14px;background:var(--accent);color:#071226;font-weight:750;cursor:pointer}button.secondary{background:#263957;color:var(--text);border:1px solid #3a4f70}button.warn{background:#493b25;color:#ffe0a4;border:1px solid #735a2e}button:disabled{opacity:.5;cursor:wait}
+.note{color:var(--muted);font-size:12px}.status{margin-top:9px;color:var(--green);font-size:12px;white-space:pre-wrap}.answer{white-space:pre-wrap;line-height:1.7;background:#0b1425;border:1px solid var(--line);border-radius:10px;padding:14px;margin-top:12px}
+.source{padding:11px;border:1px solid var(--line);border-radius:9px;margin-top:8px;background:#101a2c}.source small{color:var(--muted)}.pill{font-size:10px;padding:3px 7px;border-radius:20px;background:#1d3557;color:#bcd5ff}.warntext{color:var(--yellow)}.badtext{color:var(--red)}
+table{width:100%;border-collapse:collapse;font-size:12px}td,th{text-align:left;padding:9px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0a1220;border:1px solid var(--line);border-radius:8px;padding:12px;color:#d3e1ff;max-height:360px;overflow:auto}
+.view{display:none}.view.active{display:block}.empty{color:var(--muted);padding:14px;text-align:center}
+@media(max-width:800px){.top{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:1fr}.wrap{padding:14px}header{padding:16px;align-items:flex-start;flex-direction:column}}
+</style></head>
+<body>
+<header><div><h1>Company <span>Policy Intelligence</span></h1><p>Grounded policy answers · version awareness · HR escalation</p></div><div class="row"><a href="/">← Original VectorDB visualizer</a><span id="health" class="pill">Checking Ollama…</span></div></header>
+<main class="wrap">
+<div class="top">
+ <div class="metric"><small>Active policy documents</small><strong id="mDocs">0</strong></div>
+ <div class="metric"><small>Indexed chunks</small><strong id="mChunks">0</strong></div>
+ <div class="metric"><small>Questions asked</small><strong id="mQuestions">0</strong></div>
+ <div class="metric"><small>Open HR tickets</small><strong id="mTickets">0</strong></div>
+</div>
+<nav class="tabs">
+ <button class="tab active" data-view="ask">Ask policy AI</button><button class="tab" data-view="upload">Manage policies</button>
+ <button class="tab" data-view="insights">Policy insights</button><button class="tab" data-view="tickets">HR tickets</button>
+</nav>
+
+<section id="view-ask" class="view active">
+ <div class="grid">
+  <div class="panel">
+   <h2>Employee context</h2><p class="note">The profile filters policy retrieval. Leave a field as “All” when it should not restrict results.</p>
+   <div class="row"><div class="field"><label>Department</label><input id="department" placeholder="e.g. Engineering" value="All"></div><div class="field"><label>Work location</label><input id="location" placeholder="e.g. Pune" value="All"></div></div>
+   <div class="field"><label>Employment type</label><select id="employeeType"><option>All</option><option>Full-time</option><option>Part-time</option><option>Contractor</option><option>Intern</option></select></div>
+   <h2 style="margin-top:18px">Ask a question</h2>
+   <div class="field"><label>Question</label><textarea id="question" placeholder="How many annual leaves can a full-time employee in Engineering take?"></textarea></div>
+   <div class="row"><button id="askBtn" onclick="ask('ask')">Ask policy AI</button><button class="secondary" id="whatifBtn" onclick="ask('whatif')">What-if scenario</button><button class="warn" onclick="createTicket()">Create HR ticket</button></div>
+   <div class="note" style="margin-top:10px">Answers are restricted to retrieved policy text. The assistant will say when evidence is missing rather than inventing a rule.</div>
+   <div id="askStatus" class="status"></div>
+  </div>
+  <div class="panel"><h2>Answer & evidence</h2><div id="answer" class="empty">Your grounded answer will appear here.</div><div id="sources"></div></div>
+ </div>
+</section>
+
+<section id="view-upload" class="view">
+ <div class="grid">
+  <div class="panel"><h2>Add a policy document</h2>
+   <form id="uploadForm">
+    <div class="field"><label>Document title</label><input name="title" placeholder="Employee Leave Policy" required></div>
+    <div class="row"><div class="field"><label>Department</label><input name="department" value="All" placeholder="All / Engineering"></div><div class="field"><label>Location</label><input name="location" value="All" placeholder="All / Pune"></div></div>
+    <div class="row"><div class="field"><label>Employment type</label><input name="employee_type" value="All" placeholder="All / Full-time"></div><div class="field"><label>Version</label><input name="version" value="1"></div></div>
+    <div class="field"><label>Effective date</label><input name="effective_date" type="date"></div>
+    <div class="field"><label>Upload PDF / TXT / MD / CSV (optional)</label><input name="file" type="file" accept=".pdf,.txt,.md,.csv"></div>
+    <div class="field"><label>Or paste policy text</label><textarea name="text" placeholder="Paste the policy content here…"></textarea></div>
+    <button id="uploadBtn">Embed & index policy</button><div id="uploadStatus" class="status"></div>
+   </form>
+  </div>
+  <div class="panel"><h2>Indexed policy documents</h2><div id="documents" class="note">Loading…</div><p class="note">Uploading a new version with the same title and scope marks the previous version inactive for new answers. Older text remains available for version comparison.</p></div>
+ </div>
+</section>
+
+<section id="view-insights" class="view">
+ <div class="grid">
+  <div class="panel"><h2>Potential policy overlaps</h2><p class="note">This detector finds semantically similar passages across documents. Similarity is only a review signal, not proof of contradiction.</p><button onclick="loadConflicts()" class="secondary">Scan for overlaps</button><div id="conflicts" style="margin-top:12px" class="note">Run a scan to review candidates.</div></div>
+  <div class="panel"><h2>Policy version comparison</h2><div class="field"><label>Document title (must have multiple versions)</label><select id="compareTitle"></select></div><button class="secondary" onclick="compareVersions()">Compare latest versions</button><div id="compareSummary" class="note" style="margin-top:10px"></div><pre id="diff" style="display:none"></pre></div>
+ </div>
+ <div class="panel"><h2>Recent activity</h2><div id="activity" class="note">Loading…</div></div>
+</section>
+
+<section id="view-tickets" class="view">
+ <div class="panel"><h2>HR clarification tickets</h2><p class="note">Tickets are stored locally in the project database. Connect your company's ticketing platform before using this with real employees.</p><div id="ticketList" class="note">Loading…</div></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let lastQuestion='';
+document.querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.querySelectorAll('.view').forEach(x=>x.classList.remove('active'));b.classList.add('active');$('view-'+b.dataset.view).classList.add('active');if(b.dataset.view==='tickets')loadTickets();if(b.dataset.view==='upload')loadDocuments();if(b.dataset.view==='insights')loadAnalytics();}));
+function profile(){return {department:$('department').value.trim()||'All',location:$('location').value.trim()||'All',employee_type:$('employeeType').value};}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+async function api(url,opts={}){const r=await fetch(url,opts);let d={};try{d=await r.json()}catch{}if(!r.ok)throw new Error(d.error||`Request failed (${r.status})`);return d;}
+async function ask(mode){const question=$('question').value.trim();if(!question){$('askStatus').textContent='Enter a question first.';return;}lastQuestion=question;$('askBtn').disabled=$('whatifBtn').disabled=true;$('askStatus').textContent='Retrieving relevant policy passages and generating an answer…';$('answer').textContent='Working…';$('sources').innerHTML='';
+try{const d=await api('/policy/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,profile:profile(),mode,k:6})});$('answer').textContent=d.answer;$('askStatus').textContent=d.needs_hr?'HR clarification may be required.':'Answer generated from retrieved policy evidence.';$('sources').innerHTML='<h3 style="font-size:13px;margin:16px 0 6px">Retrieved source passages</h3>'+d.sources.map(s=>`<div class="source"><b>${esc(s.title)}</b> <span class="pill">v${esc(s.version)}</span><br><small>Chunk ${s.id} · Effective ${esc(s.effective_date||'not specified')} · ${esc(s.department)} / ${esc(s.location)} · distance ${s.distance}</small><p>${esc(s.excerpt)}</p></div>`).join('')||'<p class="note">No source passages found.</p>';}
+catch(e){$('answer').textContent=e.message;$('askStatus').textContent='';}
+finally{$('askBtn').disabled=$('whatifBtn').disabled=false;}}
+async function createTicket(){const question=$('question').value.trim();if(!question){$('askStatus').textContent='Enter the issue/question before creating a ticket.';return;}try{const d=await api('/policy/tickets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({question,summary:'Employee requests clarification: '+question,category:'Policy clarification',profile:profile()})});$('askStatus').textContent=`HR ticket #${d.ticketId} created (${d.status}).`;}catch(e){$('askStatus').textContent=e.message;}}
+$('uploadForm').addEventListener('submit',async e=>{e.preventDefault();$('uploadBtn').disabled=true;$('uploadStatus').textContent='Extracting, chunking and embedding policy…';try{const d=await api('/policy/upload',{method:'POST',body:new FormData(e.target)});$('uploadStatus').textContent=`Indexed ${d.title}: ${d.chunks} chunks (version ${d.version}).` ;e.target.reset();loadDocuments();loadAnalytics();}catch(err){$('uploadStatus').textContent=err.message;}finally{$('uploadBtn').disabled=false;}});
+async function loadDocuments(){try{const docs=await api('/policy/documents');$('documents').innerHTML=docs.length?'<table><thead><tr><th>Policy</th><th>Scope</th><th>Version</th><th>Status</th><th>Chunks</th></tr></thead><tbody>'+docs.map(d=>`<tr><td><b>${esc(d.title)}</b><br><small>${esc(d.effective_date||'No effective date')}</small></td><td>${esc(d.department)} · ${esc(d.location)} · ${esc(d.employee_type)}</td><td>${esc(d.version)}</td><td>${d.active?'<span class="pill">Active</span>':'Archived'}</td><td>${d.chunks}</td></tr>`).join('')+'</tbody></table>':'<div class="empty">No policies uploaded yet.</div>';
+const titles=[...new Set(docs.map(d=>d.title))];$('compareTitle').innerHTML=titles.map(t=>`<option>${esc(t)}</option>`).join('');}catch(e){$('documents').textContent=e.message;}}
+async function loadConflicts(){ $('conflicts').textContent='Scanning active policy passages…';try{const d=await api('/policy/conflicts');$('conflicts').innerHTML=d.candidates.length?d.candidates.map(c=>`<div class="source"><b>${esc(c.documentA)}</b> ↔ <b>${esc(c.documentB)}</b><br><small>Similarity ${c.similarity} · ${esc(c.department)}</small><p><b>A:</b> ${esc(c.passageA)}</p><p><b>B:</b> ${esc(c.passageB)}</p><span class="warntext">${esc(c.review_note)}</span></div>`).join(''):'<div class="empty">No overlapping passages found at the current similarity threshold.</div>';}catch(e){$('conflicts').textContent=e.message;}}
+async function compareVersions(){const title=$('compareTitle').value;if(!title)return;$('diff').style.display='none';try{const d=await api('/policy/compare',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title})});$('compareSummary').textContent=d.summary||d.message||'';if(d.diff){$('diff').style.display='block';$('diff').textContent=d.diff;}}catch(e){$('compareSummary').textContent=e.message;}}
+async function loadAnalytics(){try{const d=await api('/policy/analytics');$('mDocs').textContent=d.documents;$('mChunks').textContent=d.chunks;$('mQuestions').textContent=d.questions;$('mTickets').textContent=d.openTickets;$('activity').innerHTML=d.recentActivity.length?d.recentActivity.map(a=>`<div class="source"><b>${esc(a.event)}</b><br>${esc(a.detail)}<br><small>${esc(a.created_at)}</small></div>`).join(''):'No activity yet.';}catch(e){$('activity').textContent=e.message;}}
+async function loadTickets(){try{const rows=await api('/policy/tickets');$('ticketList').innerHTML=rows.length?'<table><thead><tr><th>ID</th><th>Category / Question</th><th>Department</th><th>Status</th><th>Created</th></tr></thead><tbody>'+rows.map(t=>`<tr><td>#${t.id}</td><td><b>${esc(t.category)}</b><br>${esc(t.question)}</td><td>${esc(t.employee_department)} · ${esc(t.employee_location)}</td><td><span class="pill">${esc(t.status)}</span></td><td>${esc(t.created_at)}</td></tr>`).join('')+'</tbody></table>':'<div class="empty">No HR tickets yet.</div>';}catch(e){$('ticketList').textContent=e.message;}}
+async function boot(){try{const h=await api('/policy/health');$('health').textContent=h.ollamaAvailable?'Ollama online': 'Ollama offline';$('health').style.background=h.ollamaAvailable?'#173d35':'#493b25';}catch(e){$('health').textContent='API unavailable';}loadAnalytics();loadDocuments();}
+boot();
+</script></body></html>

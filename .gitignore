@@ -14,3 +14,6 @@ env/
 # OS files
 .DS_Store
 Thumbs.db
+policy_data.sqlite3
+policy_data.sqlite3-shm
+policy_data.sqlite3-wal

@@ -22,6 +22,11 @@ Optional environment variables (all have sensible defaults):
 """
 
 import heapq
+import sqlite3
+import difflib
+import json
+import re
+from datetime import datetime, timezone
 import math
 import os
 import random
@@ -938,6 +943,352 @@ def index_route():
     if not os.path.isfile(path):
         return Response("index.html not found next to main.py", status=404)
     return send_file(path, mimetype="text/html")
+
+
+
+
+# =====================================================================
+#  COMPANY POLICY INTELLIGENCE (add-on; preserves the original VectorDB)
+# =====================================================================
+
+POLICY_DB_PATH = os.environ.get("POLICY_DB_PATH", os.path.join(BASE_DIR, "policy_data.sqlite3"))
+POLICY_DB_LOCK = threading.RLock()
+
+
+def policy_connect():
+    conn = sqlite3.connect(POLICY_DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    return conn
+
+
+def init_policy_db():
+    with policy_connect() as conn:
+        conn.executescript("""
+        CREATE TABLE IF NOT EXISTS policy_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            document_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            body TEXT NOT NULL,
+            embedding TEXT NOT NULL,
+            department TEXT NOT NULL DEFAULT 'All',
+            location TEXT NOT NULL DEFAULT 'All',
+            employee_type TEXT NOT NULL DEFAULT 'All',
+            version TEXT NOT NULL DEFAULT '1',
+            effective_date TEXT NOT NULL DEFAULT '',
+            uploaded_at TEXT NOT NULL,
+            active INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE INDEX IF NOT EXISTS idx_policy_doc ON policy_chunks(document_id);
+        CREATE INDEX IF NOT EXISTS idx_policy_scope ON policy_chunks(department, location, employee_type, active);
+        CREATE TABLE IF NOT EXISTS policy_tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT NOT NULL,
+            question TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            employee_department TEXT NOT NULL DEFAULT '',
+            employee_location TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'Open',
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS policy_audit (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        """)
+init_policy_db()
+
+
+def policy_log(event: str, detail: str):
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        conn.execute("INSERT INTO policy_audit(event, detail, created_at) VALUES(?,?,?)",
+                     (event, detail[:2000], datetime.now(timezone.utc).isoformat()))
+
+
+def policy_chunks(text: str, words: int = 220, overlap: int = 35):
+    tokens = text.split()
+    if not tokens:
+        return []
+    step = max(1, words - overlap)
+    return [" ".join(tokens[i:i + words]) for i in range(0, len(tokens), step)]
+
+
+def policy_scope_match(row, department, location, employee_type):
+    def matches(policy_value, requested):
+        pv = (policy_value or "All").strip().lower()
+        rq = (requested or "All").strip().lower()
+        return pv in ("all", "*", "company-wide", "company wide") or rq in ("", "all") or pv == rq
+    return (matches(row["department"], department)
+            and matches(row["location"], location)
+            and matches(row["employee_type"], employee_type))
+
+
+def policy_retrieve(question, k=5, department="All", location="All", employee_type="All"):
+    if doc_db.size() == 0 and not ollama.is_available():
+        raise OllamaError("Ollama is unavailable. Start Ollama and install the configured models.")
+    q_emb = ollama.embed(question)
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        rows = conn.execute("SELECT * FROM policy_chunks WHERE active=1 ORDER BY id DESC").fetchall()
+    candidates = []
+    for row in rows:
+        if not policy_scope_match(row, department, location, employee_type):
+            continue
+        try:
+            emb = as_vec(json.loads(row["embedding"]))
+            if len(emb) != len(q_emb):
+                continue
+            dist = cosine(q_emb, emb)
+            candidates.append((dist, row))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            continue
+    candidates.sort(key=lambda x: x[0])
+    return [(float(d), r) for d, r in candidates[:max(1, min(int(k), 20))] if d <= 0.78]
+
+
+def policy_context(hits):
+    return "\n\n".join(
+        f"[{i}] Document: {r['title']} | Version: {r['version']} | "
+        f"Effective: {r['effective_date'] or 'not specified'} | "
+        f"Department: {r['department']} | Location: {r['location']}\n"
+        f"Chunk ID: {r['id']}\n{r['body']}"
+        for i, (_, r) in enumerate(hits, 1)
+    )
+
+
+@app.get("/policy")
+def policy_ui_route():
+    path = os.path.join(BASE_DIR, "policy.html")
+    if not os.path.isfile(path):
+        return Response("policy.html not found next to main.py", status=404)
+    return send_file(path, mimetype="text/html")
+
+
+@app.post("/policy/upload")
+def policy_upload_route():
+    title = (request.form.get("title") or "").strip()
+    department = (request.form.get("department") or "All").strip()
+    location = (request.form.get("location") or "All").strip()
+    employee_type = (request.form.get("employee_type") or "All").strip()
+    version = (request.form.get("version") or "1").strip()
+    effective_date = (request.form.get("effective_date") or "").strip()
+    text = (request.form.get("text") or "").strip()
+    uploaded = request.files.get("file")
+    if uploaded and uploaded.filename:
+        filename = uploaded.filename.lower()
+        try:
+            raw = uploaded.read()
+            if filename.endswith(".pdf"):
+                try:
+                    import fitz
+                    pdf = fitz.open(stream=raw, filetype="pdf")
+                    text = "\n".join(page.get_text() for page in pdf).strip()
+                except ImportError:
+                    return error("PDF upload requires PyMuPDF. Install it with: pip install pymupdf", 400)
+            elif filename.endswith((".txt", ".md", ".csv")):
+                text = raw.decode("utf-8-sig", errors="replace").strip()
+            else:
+                return error("Supported uploads: PDF, TXT, MD and CSV.", 400)
+            if not title:
+                title = os.path.basename(uploaded.filename)
+        except Exception as exc:
+            return error(f"Could not read uploaded file: {exc}", 400)
+    if not title or not text:
+        return error("Provide a document title and policy text, or upload a supported file.")
+    if len(text) > 2_000_000:
+        return error("Policy document is too large (maximum 2 MB of extracted text).", 413)
+    chunks = policy_chunks(text)
+    if not chunks:
+        return error("No readable text found in the policy.")
+    try:
+        embeddings = [ollama.embed(chunk) for chunk in chunks]
+    except OllamaError as exc:
+        return error(str(exc), 503)
+    doc_id = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f")
+    now = datetime.now(timezone.utc).isoformat()
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        # Keep previous versions for audit/history, but mark them inactive for current retrieval.
+        conn.execute("UPDATE policy_chunks SET active=0 WHERE title=? AND department=? AND location=? AND employee_type=?",
+                     (title, department, location, employee_type))
+        for idx, (chunk, emb) in enumerate(zip(chunks, embeddings), 1):
+            conn.execute("""INSERT INTO policy_chunks
+                (document_id,title,chunk_index,body,embedding,department,location,employee_type,version,effective_date,uploaded_at,active)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,1)""",
+                (doc_id, title, idx, chunk, json.dumps(emb.tolist()), department, location,
+                 employee_type, version, effective_date, now))
+    policy_log("policy_uploaded", f"{title} | version {version} | {len(chunks)} chunks")
+    return jsonify({"ok": True, "documentId": doc_id, "title": title, "chunks": len(chunks),
+                    "version": version, "message": "Policy indexed successfully."})
+
+
+@app.get("/policy/documents")
+def policy_documents_route():
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        rows = conn.execute("""SELECT document_id,title,department,location,employee_type,version,
+            effective_date,uploaded_at,active,COUNT(*) AS chunks
+            FROM policy_chunks GROUP BY document_id ORDER BY uploaded_at DESC""").fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.post("/policy/ask")
+def policy_ask_route():
+    body = json_body()
+    question = str(body.get("question") or "").strip()
+    if not question:
+        return error("Please enter a question.")
+    profile = body.get("profile") if isinstance(body.get("profile"), dict) else {}
+    department = str(profile.get("department") or "All")
+    location = str(profile.get("location") or "All")
+    employee_type = str(profile.get("employee_type") or "All")
+    mode = str(body.get("mode") or "ask").lower()
+    try:
+        hits = policy_retrieve(question, body.get("k", 5), department, location, employee_type)
+    except OllamaError as exc:
+        return error(str(exc), 503)
+    if not hits:
+        return jsonify({"answer": "I couldn't find an applicable policy passage for this question. I won't guess. Please contact HR or submit a ticket for clarification.",
+                        "confidence": "low", "needs_hr": True, "sources": [], "mode": mode})
+    ctx = policy_context(hits)
+    mode_instruction = (
+        "Evaluate the hypothetical situation against the policy. Separate confirmed rules, conditional outcomes, and missing facts."
+        if mode == "whatif" else
+        "Answer the employee's policy question directly and explain any eligibility conditions."
+    )
+    prompt = f"""You are a careful company policy assistant. You must answer ONLY from the policy excerpts below.
+Do not use general knowledge to fill gaps. Do not invent benefits, deadlines, eligibility, or legal interpretations.
+If the excerpts do not answer the question, say what is missing and recommend HR clarification.
+If excerpts conflict, explicitly say there is a conflict and do not choose a winner unless the source text explicitly establishes precedence.
+Use plain language. Clearly label assumptions. Do not claim that an employee is approved for an action.
+{mode_instruction}
+
+Policy excerpts:
+{ctx}
+
+Employee context: department={department}; location={location}; employment type={employee_type}
+Question: {question}
+
+Return a concise answer, then a section called "What to verify" if anything is uncertain. Cite source titles and chunk IDs in square brackets."""
+    answer = ollama.generate(prompt)
+    if answer.startswith("ERROR:"):
+        return error(answer, 503)
+    sources = [{"id": int(r["id"]), "title": r["title"], "version": r["version"],
+                "effective_date": r["effective_date"], "department": r["department"],
+                "location": r["location"], "distance": round(d, 4),
+                "excerpt": r["body"][:900]} for d, r in hits]
+    lower = answer.lower()
+    needs_hr = any(term in lower for term in ("contact hr", "hr clarification", "cannot determine", "conflict", "not specified"))
+    policy_log("policy_question", f"mode={mode}; dept={department}; question={question[:400]}")
+    return jsonify({"answer": answer, "confidence": "medium" if hits else "low",
+                    "needs_hr": needs_hr, "sources": sources, "mode": mode})
+
+
+@app.post("/policy/compare")
+def policy_compare_route():
+    body = json_body()
+    title = str(body.get("title") or "").strip()
+    if not title:
+        return error("Document title is required.")
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        rows = conn.execute("""SELECT document_id,version,effective_date,uploaded_at,body
+            FROM policy_chunks WHERE title=? ORDER BY uploaded_at DESC""", (title,)).fetchall()
+    if len(rows) < 2:
+        return jsonify({"title": title, "message": "Upload another version with the same title to compare changes.", "versions": []})
+    grouped = {}
+    for r in rows:
+        grouped.setdefault(r["document_id"], {"version": r["version"], "effective_date": r["effective_date"],
+                                               "uploaded_at": r["uploaded_at"], "parts": []})["parts"].append(r["body"])
+    versions = list(grouped.values())
+    old, new = versions[1], versions[0]
+    diff = list(difflib.unified_diff(old["parts"], new["parts"], fromfile=f"Version {old['version']}",
+                                    tofile=f"Version {new['version']}", lineterm="", n=2))
+    return jsonify({"title": title, "versions": [{"version": v["version"], "effective_date": v["effective_date"],
+                                                   "uploaded_at": v["uploaded_at"]} for v in versions],
+                    "diff": "\n".join(diff)[:16000],
+                    "summary": f"Compared version {old['version']} with version {new['version']}. Review the marked additions and removals; this is a text-level comparison, not an automatic legal interpretation."})
+
+
+@app.get("/policy/conflicts")
+def policy_conflicts_route():
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        rows = conn.execute("SELECT * FROM policy_chunks WHERE active=1 ORDER BY id").fetchall()
+    # Surface semantically close passages from different documents as review candidates.
+    # Similarity is not proof of contradiction; HR must confirm each candidate.
+    candidates = []
+    for i, a in enumerate(rows):
+        try:
+            ea = as_vec(json.loads(a["embedding"]))
+        except Exception:
+            continue
+        for b in rows[i+1:]:
+            if a["document_id"] == b["document_id"]:
+                continue
+            if a["department"] != b["department"] and "all" not in (a["department"].lower(), b["department"].lower()):
+                continue
+            try:
+                eb = as_vec(json.loads(b["embedding"]))
+                if len(ea) != len(eb):
+                    continue
+                sim = 1.0 - cosine(ea, eb)
+            except Exception:
+                continue
+            if sim >= 0.72:
+                candidates.append({"similarity": round(sim, 3), "documentA": a["title"],
+                    "documentB": b["title"], "department": a["department"],
+                    "passageA": a["body"][:600], "passageB": b["body"][:600],
+                    "review_note": "Related passages found. Similarity does not establish a contradiction; HR review is required."})
+    candidates.sort(key=lambda x: x["similarity"], reverse=True)
+    return jsonify({"candidates": candidates[:100], "count": len(candidates),
+                    "note": "These are potentially overlapping policy passages, not confirmed conflicts."})
+
+
+@app.post("/policy/tickets")
+def policy_ticket_create_route():
+    body = json_body()
+    question = str(body.get("question") or "").strip()
+    summary = str(body.get("summary") or question).strip()
+    category = str(body.get("category") or "Policy clarification").strip()
+    if not question:
+        return error("Ticket question is required.")
+    profile = body.get("profile") if isinstance(body.get("profile"), dict) else {}
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        cur = conn.execute("""INSERT INTO policy_tickets(category,question,summary,employee_department,employee_location,status,created_at)
+            VALUES(?,?,?,?,?,'Open',?)""",
+            (category, question, summary, str(profile.get("department") or ""),
+             str(profile.get("location") or ""), datetime.now(timezone.utc).isoformat()))
+        ticket_id = cur.lastrowid
+    policy_log("hr_ticket_created", f"ticket={ticket_id}; category={category}")
+    return jsonify({"ok": True, "ticketId": ticket_id, "status": "Open"})
+
+
+@app.get("/policy/tickets")
+def policy_tickets_route():
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        rows = conn.execute("SELECT * FROM policy_tickets ORDER BY id DESC LIMIT 200").fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.get("/policy/analytics")
+def policy_analytics_route():
+    with POLICY_DB_LOCK, policy_connect() as conn:
+        docs = conn.execute("SELECT COUNT(DISTINCT document_id) FROM policy_chunks WHERE active=1").fetchone()[0]
+        chunks = conn.execute("SELECT COUNT(*) FROM policy_chunks WHERE active=1").fetchone()[0]
+        tickets = conn.execute("SELECT COUNT(*) FROM policy_tickets").fetchone()[0]
+        open_tickets = conn.execute("SELECT COUNT(*) FROM policy_tickets WHERE status='Open'").fetchone()[0]
+        questions = conn.execute("SELECT COUNT(*) FROM policy_audit WHERE event='policy_question'").fetchone()[0]
+        recent = conn.execute("SELECT event,detail,created_at FROM policy_audit ORDER BY id DESC LIMIT 12").fetchall()
+    return jsonify({"documents": docs, "chunks": chunks, "tickets": tickets,
+                    "openTickets": open_tickets, "questions": questions,
+                    "recentActivity": [dict(r) for r in recent]})
+
+
+@app.get("/policy/health")
+def policy_health_route():
+    return jsonify({"ok": True, "ollamaAvailable": ollama.is_available(),
+                    "embedModel": ollama.embed_model, "genModel": ollama.gen_model,
+                    "database": os.path.basename(POLICY_DB_PATH)})
+
 
 
 # =====================================================================
